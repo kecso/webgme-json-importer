@@ -116,7 +116,16 @@ export class Importer {
     }
 
     if (state.children && currentChildren.length) {
-      const deletions = currentChildren.map((child) => {
+      // An inherited child (an image of a child of the base) cannot be
+      // removed from the instance on its own: it goes or stays with its
+      // prototype. Deleting it would only drop its own values, and if the
+      // prototype child is deleted in the same patch the image is already
+      // gone when its deletion runs.
+      const base = this.core.getBase(node);
+      const inheritedRelids = base ? this.core.getChildrenRelids(base) : [];
+      const deletions = currentChildren.filter((child) =>
+        !inheritedRelids.includes(this.core.getRelid(child))
+      ).map((child) => {
         const childPath = this.core.getPath(child);
         return new NodeChangeSet(
           nodePath,
