@@ -6,6 +6,6 @@
 var config = require("./config.default");
 
 config.server.port = 9001;
-config.mongo.uri = "mongodb://127.0.0.1:27017/webgme_tests";
+config.mongo.uri = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/webgme_tests";
 
 module.exports = config;
