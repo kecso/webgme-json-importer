@@ -19,7 +19,19 @@ define([
       const importer = new JSONImporter(this.core, this.rootNode);
       const json = await importer.toJSON(this.activeNode);
       const nodeName = this.core.getAttribute(this.activeNode, "name");
-      this.addFile(`${nodeName}.json`, JSON.stringify(json, null, 2));
+      await this.addFile(`${nodeName}.json`, JSON.stringify(json, null, 2));
+      const stale = importer.staleReferences;
+      if (stale.length > 0) {
+        this.logger.warn(
+          `Skipped ${stale.length} reference(s) whose target does not exist; see stale-references.json.`,
+        );
+        this.createMessage(
+          this.activeNode,
+          `Skipped ${stale.length} reference(s) whose target does not exist.`,
+          "warning",
+        );
+        await this.addFile("stale-references.json", JSON.stringify(stale, null, 2));
+      }
       this.result.setSuccess(true);
     }
   }

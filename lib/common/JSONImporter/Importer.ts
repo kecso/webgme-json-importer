@@ -27,6 +27,11 @@ export class Importer {
     return await this.exporter.toJSON(node, omittedProperties);
   }
 
+  /** References skipped by the last toJSON call because their target path did not resolve. */
+  get staleReferences() {
+    return this.exporter.stale;
+  }
+
   async apply(
     node: Core.Node,
     state: NodeState,
