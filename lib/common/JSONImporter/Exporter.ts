@@ -6,9 +6,25 @@ import { OmittedProperties } from "./OmittedProperties";
 
 type Core = GmeClasses.Core;
 
+/**
+ * A relation whose target path does not lead to a node in the loaded tree, such as a set
+ * member left behind after its node was removed. Such targets are left out of the JSON.
+ */
+export interface StaleReference {
+  /** Path of the node that holds the relation. */
+  path: string;
+  kind: "member" | "pointer" | "pointer_meta" | "children_meta";
+  /** Set or pointer name; empty for children meta. */
+  name: string;
+  /** The path that did not resolve. */
+  target: string;
+}
+
 export class Exporter {
   core: Core;
   rootNode: Core.Node;
+  /** Stale references skipped by the last toJSON call. */
+  stale: StaleReference[] = [];
 
   constructor(core: Core, rootNode: Core.Node) {
     this.core = core;
@@ -17,16 +33,25 @@ export class Exporter {
 
   async _metaDictToGuids(
     meta_dict: Core.RelationRule | null,
+    owner?: { path: string; kind: StaleReference["kind"]; name: string },
   ): Promise<GMERelationRuleType> {
     if (meta_dict === null) return meta_dict;
+    type Entry = [string, (typeof meta_dict)[string]];
+    const entries = await Promise.all(
+      Object.entries(meta_dict).map(async ([key, value]): Promise<
+        Entry | null
+      > => {
+        if (key === "min" || key === "max") return [key, value];
+        const node = await this.core.loadByPath(this.rootNode, key);
+        if (!node) {
+          if (owner) this.stale.push({ ...owner, target: key });
+          return null;
+        }
+        return [this.core.getGuid(node), value];
+      }),
+    );
     return Object.fromEntries(
-      await Promise.all(
-        Object.entries(meta_dict).map(async ([key, value]) => {
-          if (key === "min" || key === "max") return [key, value];
-          const node = await this.core.loadByPath(this.rootNode, key);
-          return [this.core.getGuid(node), value];
-        }),
-      ),
+      entries.filter((entry): entry is Entry => entry !== null),
     );
   }
 
@@ -39,6 +64,7 @@ export class Exporter {
       omit = new OmittedProperties(omitList);
     } // Backwards compatible with shallow
 
+    this.stale = [];
     return await this._toJSON(node, omit);
   }
 
@@ -110,9 +136,20 @@ export class Exporter {
         .filter((name) => name !== "_mixins")
         .map(async (name) => {
           const paths = this.core.getMemberPaths(node, name);
-          const members = await Promise.all(
+          const loaded = await Promise.all(
             paths.map((path) => this.core.loadByPath(this.rootNode, path)),
           );
+          const members = loaded.filter((member, index) => {
+            if (!member) {
+              this.stale.push({
+                path: this.core.getPath(node),
+                kind: "member",
+                name,
+                target: paths[index],
+              });
+            }
+            return !!member;
+          });
           const memberGuids = members.map((member) =>
             this.core.getGuid(member)
           );
@@ -179,6 +216,15 @@ export class Exporter {
             this.rootNode,
             path,
           );
+          if (!target) {
+            this.stale.push({
+              path: this.core.getPath(node),
+              kind: "pointer",
+              name,
+              target: path,
+            });
+            return;
+          }
           json.pointers[name] = this.core.getGuid(target);
         } else {
           json.pointers[name] = path;
@@ -223,7 +269,11 @@ export class Exporter {
     _omitted: Set<string>,
   ) {
     promiseQueue.push(
-      this._metaDictToGuids(this.core.getChildrenMeta(node)).then(
+      this._metaDictToGuids(this.core.getChildrenMeta(node), {
+        path: this.core.getPath(node),
+        kind: "children_meta",
+        name: "",
+      }).then(
         (children_meta) => {
           json.children_meta = children_meta;
         },
@@ -240,7 +290,11 @@ export class Exporter {
     promiseQueue.push(
       ...this.core.getOwnValidPointerNames(node).map(async (name) => {
         const ptr_meta = this.core.getPointerMeta(node, name);
-        json.pointer_meta[name] = await this._metaDictToGuids(ptr_meta);
+        json.pointer_meta[name] = await this._metaDictToGuids(ptr_meta, {
+          path: this.core.getPath(node),
+          kind: "pointer_meta",
+          name,
+        });
       }),
     );
   }

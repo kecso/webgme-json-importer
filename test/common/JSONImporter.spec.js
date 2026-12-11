@@ -1337,6 +1337,98 @@ describe("JSONImporter", function () {
     });
   });
 
+  describe("stale references", function () {
+    // A stale reference stores a target path that no longer leads to a node, as left behind
+    // by some library updates. The core below makes one chosen path fail to load.
+    let target, kept, holder, staleImporter;
+
+    function coreWithMissingPath(missingPath) {
+      const staleCore = Object.create(core);
+      staleCore.loadByPath = (rootNode, nodePath) =>
+        nodePath === missingPath
+          ? Promise.resolve(null)
+          : core.loadByPath(rootNode, nodePath);
+      return staleCore;
+    }
+
+    beforeEach(() => {
+      target = core.createNode({ base: fco, parent: root });
+      kept = core.createNode({ base: fco, parent: root });
+      holder = core.createNode({ base: fco, parent: root });
+      core.setAttribute(holder, "name", "Holder");
+      staleImporter = new Importer(
+        coreWithMissingPath(core.getPath(target)),
+        root,
+      );
+    });
+
+    it("should skip a set member whose node does not exist", async function () {
+      core.createSet(holder, "items");
+      core.addMember(holder, "items", target);
+      core.addMember(holder, "items", kept);
+      core.setMemberRegistry(holder, "items", core.getPath(kept), "position", {
+        x: 1,
+        y: 2,
+      });
+
+      const json = await staleImporter.toJSON(holder);
+
+      assert.deepEqual(json.sets.items, [core.getGuid(kept)]);
+      assert.deepEqual(Object.keys(json.member_registry.items), [
+        core.getGuid(kept),
+      ]);
+      assert.deepEqual(staleImporter.staleReferences, [
+        {
+          path: core.getPath(holder),
+          kind: "member",
+          name: "items",
+          target: core.getPath(target),
+        },
+      ]);
+    });
+
+    it("should skip a pointer whose target does not exist", async function () {
+      core.setPointer(holder, "ref", target);
+      core.setPointer(holder, "other", kept);
+
+      const json = await staleImporter.toJSON(holder);
+
+      assert(!Object.prototype.hasOwnProperty.call(json.pointers, "ref"));
+      assert.equal(json.pointers.other, core.getGuid(kept));
+      assert.deepEqual(
+        staleImporter.staleReferences.map((ref) => [ref.kind, ref.name]),
+        [["pointer", "ref"]],
+      );
+    });
+
+    it("should skip a pointer meta target that does not exist", async function () {
+      core.setPointerMetaLimits(holder, "ref", 1, 1);
+      core.setPointerMetaTarget(holder, "ref", target, 0, 1);
+      core.setPointerMetaTarget(holder, "ref", kept, 0, 1);
+
+      const json = await staleImporter.toJSON(holder);
+
+      assert.deepEqual(json.pointer_meta.ref, {
+        min: 1,
+        max: 1,
+        [core.getGuid(kept)]: { min: 0, max: 1 },
+      });
+      assert.deepEqual(
+        staleImporter.staleReferences.map((ref) => [ref.kind, ref.name]),
+        [["pointer_meta", "ref"]],
+      );
+    });
+
+    it("should report only the stale references of the last export", async function () {
+      core.setPointer(holder, "ref", target);
+      await staleImporter.toJSON(holder);
+      assert.equal(staleImporter.staleReferences.length, 1);
+
+      await staleImporter.toJSON(kept);
+      assert.deepEqual(staleImporter.staleReferences, []);
+    });
+  });
+
   describe("omits", function () {
     before(async () => {
       root = await getNewRootNode(core);
