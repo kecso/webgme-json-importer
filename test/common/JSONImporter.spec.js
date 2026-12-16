@@ -961,6 +961,63 @@ describe("JSONImporter", function () {
         assert(!!child);
         assert.equal(core.getGuid(child), core.getGuid(newNode));
       });
+
+      describe("inherited children", function () {
+        // P holds a type T with a child c, and an instance I of T, which
+        // therefore has an inherited child (an image of c).
+        let P, T, c, I;
+        beforeEach(function () {
+          P = core.createNode({ base: fco, parent: root });
+          T = core.createNode({ base: fco, parent: P });
+          core.setAttribute(T, "name", "T");
+          c = core.createNode({ base: fco, parent: T });
+          core.setAttribute(c, "name", "c");
+          I = core.createNode({ base: T, parent: P });
+          core.setAttribute(I, "name", "I");
+        });
+
+        function stateOf(json, name) {
+          return json.children.find((s) => s.attributes.name === name);
+        }
+
+        it("should keep inherited children not listed in json", async function () {
+          const json = await importer.toJSON(P);
+          stateOf(json, "I").children = [];
+          await importer.apply(P, json);
+          const children = await core.loadChildren(I);
+          assert.equal(children.length, 1);
+          assert.equal(core.getAttribute(children[0], "name"), "c");
+        });
+
+        it("should keep own values of an inherited child not listed in json", async function () {
+          const [image] = await core.loadChildren(I);
+          core.setAttribute(image, "name", "overridden");
+          const json = await importer.toJSON(P);
+          stateOf(json, "I").children = [];
+          await importer.apply(P, json);
+          const [after] = await core.loadChildren(I);
+          assert.equal(core.getAttribute(after, "name"), "overridden");
+        });
+
+        it("should delete a prototype child and its image in one apply", async function () {
+          const json = await importer.toJSON(P);
+          stateOf(json, "T").children = [];
+          stateOf(json, "I").children = [];
+          await importer.apply(P, json);
+          assert.equal((await core.loadChildren(T)).length, 0);
+          assert.equal((await core.loadChildren(I)).length, 0);
+        });
+
+        it("should set a pointer to an inherited child by guid", async function () {
+          const [image] = await core.loadChildren(I);
+          const holder = core.createNode({ base: fco, parent: P });
+          core.setAttribute(holder, "name", "holder");
+          const json = await importer.toJSON(P);
+          stateOf(json, "holder").pointers.dst = core.getGuid(image);
+          await importer.apply(P, json);
+          assert.equal(core.getPointerPath(holder, "dst"), core.getPath(image));
+        });
+      });
     });
   });
 
